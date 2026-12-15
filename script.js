@@ -8,6 +8,7 @@ let decryptionLines = [[]];
 let modalTrigger = null;
 const exportImages = new Map();
 const statusMessages = new Map();
+const pendingActions = new Map();
 const EXPORT_SCALE = 2;
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -76,8 +77,8 @@ function renderLanguage() {
   generateDecryptButtons();
   generateTable();
   generateSamples();
-  encrypt();
-  updateDecryption();
+  encrypt({ translating: true });
+  updateDecryption({ translating: true });
   statusMessages.clear();
   for (const [id, value] of shown) statusMessages.set(id, value);
   renderStatuses();
@@ -148,7 +149,9 @@ function showValidationFeedback(validationResult) {
   setStatus("validation-feedback", logic.feedbackItems(validationResult), "feedback.separator");
 }
 
-function encrypt() {
+function encrypt({ translating = false } = {}) {
+  // A sample or explicit encryption can replace the previous IME commit.
+  compositionCommitValue = null;
   const plaintext = document.getElementById("plaintext");
   const rawInput = plaintext.value;
   const caret = plaintext.selectionStart;
@@ -166,7 +169,14 @@ function encrypt() {
   encryptedLines = lines;
   document.getElementById("char-count").textContent = t("encrypt.count", { count: logic.countLetters(lines) });
   document.getElementById("ciphertext").textContent = logic.toFileNameText(lines);
-  document.getElementById("fonttext").textContent = logic.toFontText(lines);
+  const font = document.getElementById("fonttext");
+  const text = logic.toFontText(lines);
+  if (!translating) {
+    pendingActions.delete("font-copy-status");
+    pendingActions.delete("save-status");
+  }
+  font.textContent = text;
+  document.getElementById("copy-font").disabled = !text;
   setStatus("font-copy-status");
   setStatus("save-status");
   document.getElementById("save-png").disabled = logic.countLetters(lines) === 0;
@@ -203,6 +213,8 @@ async function exportImage(name) {
 }
 
 async function savePng() {
+  const request = Symbol();
+  pendingActions.set("save-status", request);
   const layout = logic.layoutCipher(encryptedLines);
   if (!layout.figures.length) return;
   if (layout.width > 8000 || layout.height > 8000) {
@@ -217,6 +229,7 @@ async function savePng() {
   try {
     const names = [...new Set(layout.figures.map(figure => figure.name))];
     const images = new Map(await Promise.all(names.map(async name => [name, await exportImage(name)])));
+    if (pendingActions.get("save-status") !== request) return;
     const canvas = document.createElement("canvas");
     canvas.width = layout.width * EXPORT_SCALE;
     canvas.height = layout.height * EXPORT_SCALE;
@@ -230,6 +243,7 @@ async function savePng() {
         figure.w * EXPORT_SCALE, figure.h * EXPORT_SCALE);
     }
     const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    if (pendingActions.get("save-status") !== request) return;
     if (!blob) throw new Error("Empty PNG");
     url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -238,7 +252,9 @@ async function savePng() {
     link.click();
     setStatus("save-status", [{ key: "save.success", values: {} }]);
   } catch {
-    setStatus("save-status", [{ key: "save.unavailable", values: {} }]);
+    if (pendingActions.get("save-status") === request) {
+      setStatus("save-status", [{ key: "save.unavailable", values: {} }]);
+    }
   } finally {
     if (url) URL.revokeObjectURL(url);
   }
@@ -268,13 +284,16 @@ async function copyFontText() {
 }
 
 async function copyText(text, id, successKey) {
+  if (!text) return;
+  const request = Symbol();
+  pendingActions.set(id, request);
   setStatus(id);
   try {
     if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") throw new Error("Clipboard unavailable");
     await navigator.clipboard.writeText(text);
-    setStatus(id, [{ key: successKey, values: {} }]);
+    if (pendingActions.get(id) === request) setStatus(id, [{ key: successKey, values: {} }]);
   } catch {
-    setStatus(id, [{ key: "copy.failure", values: {} }]);
+    if (pendingActions.get(id) === request) setStatus(id, [{ key: "copy.failure", values: {} }]);
   }
 }
 
@@ -338,9 +357,13 @@ function appendDecryption(char, flag) {
   updateDecryption();
 }
 
-function updateDecryption() {
+function updateDecryption({ translating = false } = {}) {
   renderFigures(document.getElementById("decrypt-image-line"), decryptionLines);
-  document.getElementById("decrypt-output").textContent = logic.decodeTokens(decryptionLines);
+  const output = document.getElementById("decrypt-output");
+  const text = logic.decodeTokens(decryptionLines);
+  if (!translating) pendingActions.delete("copy-toast");
+  output.textContent = text;
+  document.getElementById("copy-decryption").disabled = !text;
   setStatus("copy-toast");
   setStatus("decode-status");
 }

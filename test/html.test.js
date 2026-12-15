@@ -52,3 +52,65 @@ test("accessible tabs, dialog, textareas and all required element IDs", () => {
   assert.match(html, /id="save-status"[^>]*role="status"/);
   assert.doesNotMatch(html, /\u{1F3F1}/u);
 });
+
+const vm = require("node:vm");
+const logic = require("../dancingmen-logic.js");
+
+function page() {
+  const nodes = new Map();
+  const node = () => ({
+    value: "", textContent: "", classList: { contains: () => false, add() {} },
+    appendChild() {}, replaceChildren() {}
+  });
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, node());
+    return nodes.get(id);
+  };
+  const writes = [];
+  const context = vm.createContext({
+    DancingMenLogic: logic, I18n: { t: key => key },
+    document: { addEventListener() {}, getElementById: get, createElement: node },
+    navigator: { clipboard: { writeText(text) {
+      return new Promise((resolve, reject) => writes.push({ text, resolve, reject }));
+    } } }
+  });
+  vm.runInContext(fs.readFileSync(require.resolve("../script.js"), "utf8"), context);
+  return { get, writes, ui: context };
+}
+
+test("empty outputs do not overwrite the clipboard; changed results ignore old completions", async () => {
+  const { get, writes, ui } = page();
+  ui.encrypt();
+  ui.clearDecryption();
+  assert.ok(get("copy-font").disabled && get("copy-decryption").disabled);
+  await ui.copyFontText();
+  await ui.copyDecryption();
+  assert.equal(writes.length, 0);
+  get("plaintext").value = "HI";
+  ui.encrypt();
+  ui.appendDecryption("X", false);
+  assert.ok(!get("copy-font").disabled && !get("copy-decryption").disabled);
+  const both = [ui.copyFontText(), ui.copyDecryption()];
+  assert.deepEqual(writes.map(item => item.text), ["hi", "X"]);
+  get("plaintext").value = "NEW";
+  ui.encrypt();
+  ui.clearDecryption();
+  writes[0].resolve();
+  writes[1].reject(new Error("denied"));
+  await Promise.all(both);
+  assert.equal(get("font-copy-status").textContent, "");
+  assert.equal(get("copy-toast").textContent, "");
+});
+
+test("a later failure stays visible even if the first clipboard write resolves last", async () => {
+  const { get, writes, ui } = page();
+  get("plaintext").value = "HI";
+  ui.encrypt();
+  const first = ui.copyFontText();
+  const second = ui.copyFontText();
+  writes[1].reject(new Error("denied"));
+  await second;
+  writes[0].resolve();
+  await first;
+  assert.equal(get("font-copy-status").textContent, "copy.failure");
+});
